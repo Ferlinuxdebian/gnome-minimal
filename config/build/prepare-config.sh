@@ -10,11 +10,12 @@
 #     bash config/build/prepare-config.sh
 #
 # Saída em $OUT_DIR:
-#   settings.env          -- IMAGE_NAME e as opções true/false
+#   settings.env          -- IMAGE_NAME, FEDORA_VERSION e as opções true/false
 #   flatpaks              -- IDs dos Flatpaks, um por linha
 #   flatpaks.preinstall   -- arquivo no formato do `flatpak preinstall`
 #   pacotes               -- pacotes base, um por linha
 #   pacotes-desktop       -- pacotes do ambiente gráfico, um por linha
+#   comandos.sh           -- comandos personalizados (só existe se houver algum)
 # ----------------------------------------------------------------------------
 set -euo pipefail
 
@@ -30,6 +31,7 @@ fi
 mkdir -p "$OUT_DIR"
 
 IMAGE_NAME=""
+FEDORA_VERSION="45"
 RPMFUSION="false"
 TERRA="false"
 NEGATIVO17="false"
@@ -40,6 +42,7 @@ LINE_NO=0
 : > "$OUT_DIR/flatpaks"
 : > "$OUT_DIR/pacotes"
 : > "$OUT_DIR/pacotes-desktop"
+: > "$OUT_DIR/comandos.sh"
 
 trim() {
     local value="$1"
@@ -87,22 +90,32 @@ add_item() {
     local kind="$1"
     local item="$2"
 
-    if [[ "$item" == *[[:space:]]* ]]; then
-        fail "use um item por linha em [$kind] (encontrado: '$item')."
-    fi
-
     case "$kind" in
         flatpaks)
+            if [[ "$item" == *[[:space:]]* ]]; then
+                fail "use um item por linha em [$kind] (encontrado: '$item')."
+            fi
             if [[ ! "$item" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
                 fail "ID de Flatpak inválido: '$item'."
             fi
             printf '%s\n' "$item" >> "$OUT_DIR/flatpaks"
             ;;
         pacotes|pacotes-desktop)
+            if [[ "$item" == *[[:space:]]* ]]; then
+                fail "use um item por linha em [$kind] (encontrado: '$item')."
+            fi
             if [[ "$item" == *=* ]]; then
                 fail "as opções (CHAVE=valor) devem ficar antes da primeira seção; '$item' está em [$kind]."
             fi
+            # Permite acompanhar a versão do Fedora em nomes de pacote, como
+            # f@FEDORA_VERSION@-backgrounds-gnome.
+            item="${item//@FEDORA_VERSION@/$FEDORA_VERSION}"
             printf '%s\n' "$item" >> "$OUT_DIR/$kind"
+            ;;
+        comandos)
+            # Cada linha é um comando literal de shell. Comentários de linha
+            # inteira já foram removidos antes de chegar aqui.
+            printf '%s\n' "$item" >> "$OUT_DIR/comandos.sh"
             ;;
     esac
 }
@@ -110,14 +123,25 @@ add_item() {
 while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
     LINE_NO=$((LINE_NO + 1))
 
-    # Remove CR (arquivos editados no Windows), comentários e espaços nas pontas.
+    # Remove CR (arquivos editados no Windows) e espaços nas pontas.
+    # Fora de [comandos], remove também comentários de linha e inline. Em
+    # [comandos], preserva o conteúdo literal: só linhas iniciadas por #
+    # são tratadas como comentário, e um # inline tem o significado normal
+    # do shell dentro do script gerado.
     line="${raw_line%$'\r'}"
-    line="${line%%#*}"
-    line="$(trim "$line")"
-    [[ -z "$line" ]] && continue
+    if [[ "$SECTION" == "comandos" ]]; then
+        line="$(trim "$line")"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+    else
+        line="${line%%#*}"
+        line="$(trim "$line")"
+        [[ -z "$line" ]] && continue
+    fi
 
-    # Cabeçalho de seção: [flatpaks], [pacotes], [pacotes-desktop].
-    if [[ "$line" == \[*\] ]]; then
+    # Cabeçalho de seção: [flatpaks], [pacotes], [pacotes-desktop] e [comandos].
+    # Exigir um nome simples evita confundir comandos de shell que começam com
+    # "[" (por exemplo: [ -f /arquivo ]) com um cabeçalho de seção.
+    if [[ "$line" =~ ^\[[A-Za-z0-9_-]+\]$ ]]; then
         SECTION="$(trim "${line:1:${#line}-2}")"
         SECTION="${SECTION,,}"
         case "$SECTION" in
@@ -125,8 +149,10 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
             pacote|pacotes|pacotes_necessarios) SECTION="pacotes" ;;
             pacotes-desktop|pacotes_desktop|desktop)
                                                 SECTION="pacotes-desktop" ;;
+            comando|comandos|custom|custom-commands)
+                                                SECTION="comandos" ;;
             *)
-                fail "seção desconhecida '[$SECTION]'. Use [flatpaks], [pacotes] ou [pacotes-desktop]."
+                fail "seção desconhecida '[$SECTION]'. Use [flatpaks], [pacotes], [pacotes-desktop] ou [comandos]."
                 ;;
         esac
         continue
@@ -153,6 +179,9 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
             IMAGE_NAME|NOME_DA_IMAGEM)
                 IMAGE_NAME="$value"
                 ;;
+            FEDORA_VERSION|VERSAO_FEDORA|VERSÃO_FEDORA|FEDORA)
+                FEDORA_VERSION="${value:-45}"
+                ;;
             RPMFUSION|RPM_FUSION)
                 RPMFUSION="$(normalize_bool "$key" "$value")"
                 ;;
@@ -166,7 +195,7 @@ while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
                 MULTIMEDIA="$(normalize_multimedia "$value")"
                 ;;
             *)
-                fail "opção desconhecida '$key'. Opções válidas: IMAGE_NAME, RPMFUSION, TERRA, NEGATIVO17, MULTIMEDIA."
+                fail "opção desconhecida '$key'. Opções válidas: IMAGE_NAME, FEDORA_VERSION, RPMFUSION, TERRA, NEGATIVO17, MULTIMEDIA."
                 ;;
         esac
         continue
@@ -178,6 +207,15 @@ done < "$CONF_FILE"
 # ---------------------------------------------------------------------------
 # Validações finais
 # ---------------------------------------------------------------------------
+if [[ -z "$FEDORA_VERSION" ]]; then
+    FEDORA_VERSION="45"
+fi
+
+if [[ ! "$FEDORA_VERSION" =~ ^[0-9]+$ ]]; then
+    LINE_NO=0
+    fail "FEDORA_VERSION deve ser um número inteiro (ex.: 44, 45, 46). Valor encontrado: '$FEDORA_VERSION'."
+fi
+
 if [[ -z "$IMAGE_NAME" ]]; then
     LINE_NO=0
     fail "IMAGE_NAME não foi definido."
@@ -234,10 +272,35 @@ fi
 } > "$OUT_DIR/flatpaks.preinstall"
 
 # ---------------------------------------------------------------------------
+# Gera o script de comandos personalizados
+# ---------------------------------------------------------------------------
+# O arquivo só existe quando a seção [comandos] tem pelo menos uma linha.
+# O Containerfile testa a presença dele antes de executar.
+COMANDOS_COUNT=0
+if [[ -s "$OUT_DIR/comandos.sh" ]]; then
+    COMANDOS_COUNT="$(wc -l < "$OUT_DIR/comandos.sh" | tr -d '[:space:]')"
+    {
+        echo '#!/usr/bin/env bash'
+        echo '# Gerado automaticamente a partir da seção [comandos] de config/imagem.conf.'
+        echo '# Edite aquela seção, não este arquivo.'
+        echo 'set -euo pipefail'
+        printf 'export FEDORA_VERSION=%q\n' "$FEDORA_VERSION"
+        echo 'cd /'
+        echo
+        cat "$OUT_DIR/comandos.sh"
+    } > "$OUT_DIR/comandos.sh.tmp"
+    mv "$OUT_DIR/comandos.sh.tmp" "$OUT_DIR/comandos.sh"
+    chmod 0755 "$OUT_DIR/comandos.sh"
+else
+    rm -f "$OUT_DIR/comandos.sh"
+fi
+
+# ---------------------------------------------------------------------------
 # Gera as opções para o Containerfile
 # ---------------------------------------------------------------------------
 {
     printf 'IMAGE_NAME=%s\n' "$IMAGE_NAME"
+    printf 'FEDORA_VERSION=%s\n' "$FEDORA_VERSION"
     printf 'RPMFUSION=%s\n' "$RPMFUSION"
     printf 'TERRA=%s\n' "$TERRA"
     printf 'NEGATIVO17=%s\n' "$NEGATIVO17"
@@ -253,6 +316,7 @@ count_lines() {
 
 echo "Configuração lida de config/imagem.conf:"
 echo "  imagem:            $IMAGE_NAME"
+echo "  Fedora base:       $FEDORA_VERSION"
 echo "  RPM Fusion:        $RPMFUSION"
 echo "  Terra:             $TERRA"
 echo "  Negativo17:        $NEGATIVO17"
@@ -268,3 +332,8 @@ fi
 echo "  Flatpaks:          $(count_lines "$OUT_DIR/flatpaks")"
 echo "  Pacotes base:      $(count_lines "$OUT_DIR/pacotes")"
 echo "  Pacotes do desk.:  $(count_lines "$OUT_DIR/pacotes-desktop")"
+if [[ "$COMANDOS_COUNT" -gt 0 ]]; then
+    echo "  Comandos:          $COMANDOS_COUNT"
+else
+    echo "  Comandos:          0"
+fi

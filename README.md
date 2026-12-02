@@ -2,15 +2,15 @@
 
 [![Use this template](https://img.shields.io/badge/Use%20this-template-2ea44f?logo=github)](https://github.com/Ferlinuxdebian/gnome-minimal/generate)
 ![feito com bootc](https://img.shields.io/badge/feito_com-bootc-51A2DA)
-![base Fedora 45](https://img.shields.io/badge/base-Fedora_45-51A2DA?logo=fedora&logoColor=white)
+![base Fedora configurável](https://img.shields.io/badge/base-Fedora_configur%C3%A1vel-51A2DA?logo=fedora&logoColor=white)
 ![sistema atômico](https://img.shields.io/badge/sistema-At%C3%B4mico-3fb950)
 ![imagem OCI](https://img.shields.io/badge/imagem-OCI-2496ED?logo=opencontainersinitiative&logoColor=white)
 ![feito com Podman](https://img.shields.io/badge/feito_com-Podman-892CA0?logo=podman&logoColor=white)
 ![compatível com Docker](https://img.shields.io/badge/compat%C3%ADvel_com-Docker-2496ED?logo=docker&logoColor=white)
 
-Uma imagem de sistema **atômico** baseada no **Fedora 45**, com um **GNOME
-minimalista**, pensada como ponto de partida para quem está começando com
-`bootc`.
+Uma imagem de sistema **atômico** baseada no **Fedora** (versão escolhida em
+`config/imagem.conf`), com um **GNOME minimalista**, pensada como ponto de
+partida para quem está começando com `bootc`.
 
 A proposta deste repositório é simples e didática: mostrar, do início ao fim,
 como transformar um `Containerfile` em um sistema operacional instalável,
@@ -22,8 +22,9 @@ inteira — com possibilidade de rollback caso algo dê errado.
 > cópia, com histórico e configurações independentes deste projeto. Depois,
 > siga o passo a passo da [seção 7](#7-passo-a-passo-crie-a-sua-versão).
 
-> **Personalização em um único arquivo.** Nome da imagem, Flatpaks, pacotes,
-> ambiente gráfico e repositórios extras ficam em **`config/imagem.conf`**.
+> **Personalização em um único arquivo.** Versão do Fedora, nome da imagem,
+> Flatpaks, pacotes, ambiente gráfico, comandos personalizados e repositórios
+> extras ficam em **`config/imagem.conf`**.
 > Edite esse arquivo e faça commit e push: o build é disparado automaticamente.
 > Se preferir, também é possível executar o workflow manualmente em **Actions**.
 > O passo a passo está na [seção 7](#7-passo-a-passo-crie-a-sua-versão).
@@ -149,7 +150,8 @@ instalar.
 
 ## 3. O que vem na imagem
 
-- Base: `quay.io/fedora/fedora-bootc:45`.
+- Base: `quay.io/fedora/fedora-bootc:<versão>`, em que `<versão>` é o valor de
+  `FEDORA_VERSION` em `config/imagem.conf` (padrão: 45).
 - Kernel atualizado no build (`kernel*` e `kernel-modules-extra` na mesma
   versão); o restante do sistema vem da imagem base, reconstruída diariamente.
 - GNOME Shell minimalista.
@@ -214,8 +216,8 @@ mudar a lista.
 | Caminho | Para que serve |
 | --- | --- |
 | `Containerfile` | Define a imagem base, o que instalar e as configurações. |
-| `config/imagem.conf` | **Arquivo principal de personalização:** nome da imagem, Flatpaks, pacotes, ambiente gráfico, RPM Fusion, Terra e Negativo17. |
-| `config/build/prepare-config.sh` | Valida o `imagem.conf` e gera as listas de pacotes e o `flatpaks.preinstall`. |
+| `config/imagem.conf` | **Arquivo principal de personalização:** versão do Fedora, nome da imagem, Flatpaks, pacotes, ambiente gráfico, comandos personalizados, RPM Fusion, Terra e Negativo17. |
+| `config/build/prepare-config.sh` | Valida o `imagem.conf` e gera as listas de pacotes, o `flatpaks.preinstall` e o script de comandos personalizados. |
 | `config/build/enable-repos.sh` | Habilita os repositórios escolhidos (arquivos `.repo` e chaves GPG), **sem instalar pacotes**. |
 | `config/systemd/post-install.service` | Serviço que espera a rede e executa `flatpak preinstall`. |
 | `config/systemd/post-install.timer` | Timer que dispara o serviço 10 segundos após o `graphical.target`. |
@@ -238,11 +240,14 @@ personalizar quase tudo.
 ### `FROM`
 
 ```dockerfile
-FROM quay.io/fedora/fedora-bootc:45
+ARG FEDORA_VERSION=45
+FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
 ```
 
 Toda imagem parte de outra imagem. Aqui usamos a imagem oficial do Fedora
-preparada para `bootc`.
+preparada para `bootc`, na versão definida em `config/imagem.conf`. O workflow
+passa o valor automaticamente com `--build-arg FEDORA_VERSION=...`; em builds
+locais, informe o mesmo argumento.
 
 ### `COPY`
 
@@ -257,16 +262,18 @@ do build, a pasta `/run/build-inputs` é removida para não deixar sobras em
 `/run`.
 
 Logo depois, `config/build/prepare-config.sh` lê `config/imagem.conf` e gera as
-listas de pacotes e o `flatpaks.preinstall` em `/run/build-inputs/generated/`.
-Assim, o mesmo arquivo de configuração serve para o build local e para o
-GitHub Actions — inclusive para descobrir o nome da imagem a ser publicada.
+listas de pacotes, o `flatpaks.preinstall` e o script de comandos em
+`/run/build-inputs/generated/`. Assim, o mesmo arquivo de configuração serve
+para o build local e para o GitHub Actions — inclusive para descobrir o nome e
+a versão da imagem a ser publicada.
 
 ### `RUN`
 
 Cada `RUN` executa comandos durante o build. Neste projeto, eles fazem, em
 ordem:
 
-1. Leem `config/imagem.conf` e geram as listas de Flatpaks e de pacotes.
+1. Leem `config/imagem.conf` e geram as listas de Flatpaks, de pacotes e o
+   script de comandos personalizados.
 2. Atualizam **somente os pacotes de kernel** e instalam o
    `kernel-modules-extra` na mesma versão (o restante do sistema vem da imagem
    base, reconstruída diariamente).
@@ -280,9 +287,13 @@ ordem:
 6. Instalam o GNOME Shell em um bloco próprio, sem dependências fracas.
 7. Instalam **somente** os pacotes listados em `[pacotes]` e
    `[pacotes-desktop]`. Conforme a opção `MULTIMEDIA`, o grupo `@multimedia`
-   pode ser incluído automaticamente (veja a [seção 7.5](#75-escolha-pacotes-ambiente-gráfico-e-repositórios)).
-8. Limpam caches e diretórios temporários.
-9. Executam o `bootc container lint`.
+   pode ser incluído automaticamente (veja a [seção 7.5](#75-escolha-a-versão-pacotes-comandos-ambiente-gráfico-e-repositórios)).
+8. Executam os comandos da seção `[comandos]` do `config/imagem.conf`, se
+   houver algum.
+9. Regeneram o initramfs de forma determinística (`dracut --reproducible`).
+10. Isolam arquivos voláteis da imagem base em uma camada própria.
+11. Limpam caches, histórico do dnf5 e diretórios temporários.
+12. Executam o `bootc container lint`.
 
 > **Detalhe importante:** os links usam `ln -vrs`, com `r` de *relative*.
 > Links absolutos (`/usr/local -> /var/usrlocal`) apontam para fora da raiz da
@@ -297,14 +308,36 @@ seguintes e fazem a imagem ser reconstruída a partir dali. Já mudanças apenas
 no `README.md` ou em outros arquivos que não entram na imagem não afetam o
 resultado do build.
 
+### Reduzindo o download das atualizações
+
+Uma camada é atômica: se um único arquivo muda, o `bootc` baixa a camada
+inteira. Por isso o build aplica algumas medidas que evitam mudanças "falsas"
+entre duas compilações:
+
+- **`SOURCE_DATE_EPOCH` fixo:** estabiliza o `installtime`/`tid` do rpmdb e o
+  initramfs gerado pelo `dracut`.
+- **Initramfs determinístico:** `dracut --force --reproducible --no-hostonly`
+  é executado depois de todos os pacotes e comandos, para o initramfs não mudar
+  a cada rebuild.
+- **Histórico do dnf5 removido:** `transaction_history.sqlite*` e os arquivos
+  WAL/SHM mudam a cada build e invalidariam uma camada inteira.
+- **Voláteis isolados:** arquivos da base que mudam sem troca de pacote
+  recebem o xattr `user.component=base-volatil`, e o rechunk os coloca em uma
+  camada separada.
+- **Rechunk com `--max-layers 128`:** o workflow reorganiza as camadas para
+  que uma mudança pequena não obrigue a baixar um bloco enorme.
+
+O primeiro build após essa mudança ainda paga um custo único, porque as camadas
+mudam de digest. O ganho aparece nas compilações seguintes.
+
 ### Por que atualizar só o kernel?
 
-A tag `quay.io/fedora/fedora-bootc:45` é reconstruída diariamente e já entrega
-o restante do sistema atualizado. Rodar um `dnf upgrade` completo na imagem
-criaria uma camada grande e volátil, que o `bootc upgrade` teria de baixar de
-novo a cada atualização. Por isso o build atualiza apenas `'kernel*'` e instala
-o `kernel-modules-extra` na **mesma versão** do kernel recém-atualizado,
-evitando descompasso entre o kernel e os módulos extras.
+A tag `quay.io/fedora/fedora-bootc:<versão>` é reconstruída diariamente e já
+entrega o restante do sistema atualizado. Rodar um `dnf upgrade` completo na
+imagem criaria uma camada grande e volátil, que o `bootc upgrade` teria de
+baixar de novo a cada atualização. Por isso o build atualiza apenas `'kernel*'`
+e instala o `kernel-modules-extra` na **mesma versão** do kernel
+recém-atualizado, evitando descompasso entre o kernel e os módulos extras.
 
 ### Por que limpar `/run` e `/tmp`?
 
@@ -485,9 +518,60 @@ não for o padrão, ele apenas emite um aviso.
 Depois de mudar o nome, publique uma nova imagem ([seção 7.9](#79-publique-no-ghcr))
 e use o mesmo nome em `bootc switch` na instalação.
 
-### 7.5 Escolha pacotes, ambiente gráfico e repositórios
+### 7.5 Escolha a versão, pacotes, comandos, ambiente gráfico e repositórios
 
-Tudo isso fica em **`config/imagem.conf`**, em duas seções:
+#### Versão do Fedora (`FEDORA_VERSION`)
+
+No topo do `config/imagem.conf`:
+
+```text
+FEDORA_VERSION=45
+```
+
+Informe apenas o número da versão. O Containerfile monta a base a partir de
+`quay.io/fedora/fedora-bootc:${FEDORA_VERSION}`, e o workflow passa esse valor
+automaticamente. Em builds locais, use
+`--build-arg FEDORA_VERSION=<versão>`.
+
+O workflow usa a mesma versão nas tags da imagem (`45-latest`, por exemplo) e
+na imagem do `bootc-base-imagectl` usada no rechunk. Por isso, não é preciso
+editar o workflow para trocar a versão.
+
+Pacotes cujo nome carrega o número da versão devem usar o marcador
+`@FEDORA_VERSION@`. O padrão do projeto é:
+
+```text
+f@FEDORA_VERSION@-backgrounds-gnome
+```
+
+O build troca o marcador pelo valor escolhido. Com `FEDORA_VERSION=46`, a linha
+vira `f46-backgrounds-gnome`. Sem esse cuidado, um pacote `f45-*` pode não
+existir na versão nova e o build falha com `No match for argument`.
+
+#### Comandos personalizados (`[comandos]`)
+
+A seção `[comandos]` permite executar comandos de shell dentro da imagem. Cada
+linha é um comando; linhas iniciadas por `#` são comentários. Exemplo:
+
+```text
+[comandos]
+dnf5 -y install htop
+mkdir -p /etc/skel/.config/minha-ferramenta
+systemctl enable meu-servico.service
+```
+
+Os comandos rodam como root, depois da instalação dos pacotes e antes do
+initramfs final. O script gerado usa `set -euo pipefail`: se qualquer comando
+falhar, o build falha. A variável `FEDORA_VERSION` fica disponível dentro dos
+comandos.
+
+> Use comandos idempotentes, sem interação e com cuidado: tudo o que for feito
+> entra permanentemente na imagem. Se instalar muitos pacotes, termine com
+> `dnf5 clean all` para não deixar cache na imagem.
+
+#### Pacotes e ambiente gráfico
+
+As listas continuam em **`config/imagem.conf`**, em duas seções:
 
 - **`[pacotes]`** — base do sistema, ferramentas e serviços.
 - **`[pacotes-desktop]`** — tudo que é do ambiente gráfico.
@@ -671,8 +755,8 @@ sudo flatpak preinstall --system -y --noninteractive
 
 ### 7.7 Personalize o sistema
 
-- **Nome da imagem, Flatpaks, pacotes, ambiente gráfico e repositórios:**
-  `config/imagem.conf`.
+- **Versão do Fedora, nome da imagem, Flatpaks, pacotes, ambiente gráfico,
+  comandos personalizados e repositórios:** `config/imagem.conf`.
 - **Grupo multimídia (`@multimedia`):** opção `MULTIMEDIA` em
   `config/imagem.conf`.
 - **Idioma:** `config/system/locale.conf`.
@@ -692,14 +776,20 @@ sudo flatpak preinstall --system -y --noninteractive
 ### 7.8 Teste o build localmente (opcional, mas recomendado)
 
 ```bash
+# Lê a versão configurada em config/imagem.conf.
+FEDORA_VERSION=$(awk -F= '/^FEDORA_VERSION=/{print $2; exit}' config/imagem.conf)
+
 sudo podman build \
   --security-opt label=disable \
+  --build-arg FEDORA_VERSION="$FEDORA_VERSION" \
   -t localhost/gnome-minimal:test \
   -f Containerfile .
 ```
 
 O parâmetro `--security-opt label=disable` evita problemas de SELinux durante
-o build. Se o lint passar, a imagem está consistente.
+o build. O `--build-arg FEDORA_VERSION` mantém o build local alinhado ao
+`config/imagem.conf`; o workflow faz isso automaticamente. Se o lint passar, a
+imagem está consistente.
 
 Para abrir um shell dentro da imagem e conferir pacotes:
 
@@ -728,7 +818,8 @@ O GitHub Actions vai:
 2. Construir a imagem.
 3. Otimizar as camadas com `bootc-base-imagectl rechunk`.
 4. Publicar em `ghcr.io/` + o valor de `IMAGE_NAME`.
-5. Criar as tags `latest`, `main`, `45-latest` e `sha-<commit>`.
+5. Criar as tags `latest`, `main`, `<versão>-latest` (por exemplo, `45-latest`)
+   e `sha-<commit>`.
 
 Acompanhe em **Actions** no GitHub. No fim, a imagem aparece em **Packages**.
 
@@ -832,8 +923,19 @@ comando, sem reinstalar nada.
 ## 10. Problemas comuns
 
 **`No match for argument: <pacote>`**
-O pacote não existe no Fedora 45 ou o nome está errado. Confira com
-`dnf5 search`.
+O pacote não existe na versão do Fedora configurada ou o nome está errado.
+Confira com `dnf5 search`. Se o nome tiver o número da versão (por exemplo,
+`f45-backgrounds-gnome`), use `f@FEDORA_VERSION@-backgrounds-gnome` para que
+ele acompanhe o valor de `FEDORA_VERSION`.
+
+**`FEDORA_VERSION deve ser um número inteiro`**
+O valor em `config/imagem.conf` precisa ser apenas o número da versão, como
+`45` ou `46` — sem `f`, sem `Fedora` e sem espaços.
+
+**Um comando de `[comandos]` falhou**
+O build interrompe no primeiro comando com erro (`set -euo pipefail`). Leia a
+mensagem no log do Actions, corrija a linha em `config/imagem.conf` e publique
+de novo. Evite comandos interativos.
 
 **O workflow para com `IMAGE_NAME não configurado`**
 O valor de `IMAGE_NAME` em `config/imagem.conf` ainda é o do template

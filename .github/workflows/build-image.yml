@@ -53,7 +53,11 @@ jobs:
             echo "::warning title=IMAGE_NAME diferente do repositório::Recomendado usar IMAGE_NAME=$REPOSITORY (mesmo nome do repositório clonado). Valor atual: $IMAGE_NAME."
           fi
 
-          VERSION=$(grep '^FROM' Containerfile | head -n 1 | awk -F: '{print $2}' | awk '{print $1}')
+          VERSION="$FEDORA_VERSION"
+          if [ -z "$VERSION" ]; then
+            echo "::error title=FEDORA_VERSION não definido::Defina FEDORA_VERSION em config/imagem.conf (ex.: FEDORA_VERSION=45)."
+            exit 1
+          fi
           DATE=$(TZ='America/Sao_Paulo' date +'%Y%m%d-%H%M')
           SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
           PRIMARY="${{ env.REGISTRY }}/${IMAGE_NAME}:${VERSION}-${DATE}"
@@ -74,17 +78,19 @@ jobs:
           sudo podman build \
             --skip-unused-stages=false \
             --security-opt label=disable \
+            --build-arg FEDORA_VERSION="${{ steps.meta.outputs.version }}" \
             -t "localhost/bootc-raw:latest" \
             -f Containerfile \
             -v "$(pwd):/run/src" \
             .
 
-      - name: Rechunk via bootc-base-imagectl (fedora-bootc:45)
+      - name: Rechunk via bootc-base-imagectl (fedora-bootc)
         run: |
           sudo podman run --rm --privileged \
             -v /var/lib/containers:/var/lib/containers \
-            quay.io/fedora/fedora-bootc:45 \
+            "quay.io/fedora/fedora-bootc:${{ steps.meta.outputs.version }}" \
             /usr/libexec/bootc-base-imagectl rechunk \
+            --max-layers 128 \
             localhost/bootc-raw:latest \
             "${{ steps.meta.outputs.primary }}"
 
